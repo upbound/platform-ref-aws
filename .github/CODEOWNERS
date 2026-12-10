@@ -1,0 +1,8 @@
+# Managed centrally in upbound/sa-up (gitops/shared-files/configurations-new-devex)
+# and synced to the configuration repos as .github/CODEOWNERS. Edit it there.
+#
+# Only paths whose code runs with the e2e robot's credentials in the merge queue
+# (the workflows, and the tests with their hook scripts) need a code owner's
+# review. Everything else needs the normal approving review.
+/.github/ @upbound/team-solutions @haarchri
+/tests/ @upbound/team-solutions @haarchri
