@@ -1,15 +1,30 @@
 name: yamllint
-on: [pull_request]
+on:
+  pull_request: {}
+  # "runner / yamllint" is a required check, so it has to report in the merge
+  # queue too. reviewdog only reports on pull requests: there, yamllint runs
+  # plainly (preinstalled on the GitHub-hosted Ubuntu runners) on the merge group
+  # commit, with the same .yamllint config.
+  merge_group: {}
+permissions:
+  contents: read
+  pull-requests: write
 jobs:
   yamllint:
     name: runner / yamllint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: yamllint
-        uses: reviewdog/action-yamllint@f01d8a48fd8d89f89895499fca2cff09f9e9e8c0 # v1.21.0
+        if: github.event_name == 'pull_request'
+        uses: reviewdog/action-yamllint@072d1a6ca6f5a03de10f492f6119fcbc8d47302b # v1.25.4
         with:
           reporter: github-pr-review
           filter_mode: nofilter
           yamllint_flags: 'apis/'
           fail_on_error: true
+      - name: yamllint (merge queue)
+        if: github.event_name == 'merge_group'
+        run: yamllint --format github apis/

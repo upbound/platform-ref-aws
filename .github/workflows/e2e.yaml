@@ -1,51 +1,198 @@
 name: End to End Testing
 
+# Managed centrally in upbound/sa-up (gitops/shared-files/configurations-new-devex/
+# workflows) and synced to the configuration repos. Edit it there, not in the
+# individual repos.
+#
+# Runs the repo's e2e tests (tests/e2etest-*) with `up test run --e2e` against a
+# real Spaces control plane, in the merge queue, on the merge group commit. Cloud
+# access is in-cluster: the tests' ProviderConfigs use Upbound OIDC (no cloud
+# secrets here).
+#
+# Trust model: PR code reaches the e2e robot's Upbound credentials only after
+# review, in the merge queue: they are secrets of the environment e2e (not
+# repository secrets), which only gh-readonly-queue/main/* may use. A PR's
+# workflow and test changes run in the queue too, so .github/ and tests/ need a
+# code owner's review (the synced .github/CODEOWNERS plus the branch protection
+# rule requiring code-owner reviews). The GITHUB_TOKEN is read-only and not left
+# in the checkout.
+#
+# This replaces a pull_request_target workflow gated by the run-e2e-tests label:
+# GitHub blocks pull_request_target on public repositories by default, and it ran
+# PR code with the secrets before review (a later push kept the label).
+#
+# Repos without tests/e2etest-* pass this check trivially.
+
 on:
-  # https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
-  # pull_request_target is potentially dangerous target so we keep it strict
-  # under the label and benefit from secret propagation
-  pull_request_target:
-    types:
-      - synchronize
-      - labeled
+  # On pull_request the required check e2e passes with a notice; e2e itself
+  # runs on merge_group.
+  pull_request: {}
+  merge_group: {}
+
+permissions:
+  contents: read
 
 env:
-  UP_API_TOKEN: ${{ secrets.UP_E2E_API_TOKEN || secrets.UP_API_TOKEN }}
-  UP_ORG: ${{ secrets.UP_E2E_ORG || secrets.UP_ORG }}
-  UP_GROUP: ${{ secrets.UP_E2E_GROUP || secrets.UP_GROUP || 'default' }}
-  UP_ROBOT_ID: ${{ secrets.UP_E2E_ROBOT_ID || secrets.UP_ROBOT_ID }}
+  # Pinned CLI version (Renovate in upbound/sa-up bumps it).
+  UP_VERSION: v0.56.0
 
 jobs:
   e2e:
-    if: contains(github.event.pull_request.labels.*.name, 'run-e2e-tests')
-    runs-on: ubuntu-latest
+    # Not "e2e": that required check is the report job below.
+    name: e2e-run
+    if: github.event_name == 'merge_group'
+    environment: e2e
+    # Real clusters and databases: the slowest suites take about 90 minutes.
+    # Keep this below the merge queue's checkResponseTimeoutMinutes.
+    timeout-minutes: 180
+    env:
+      UP_API_TOKEN: ${{ secrets.UP_E2E_API_TOKEN }}
+      UP_ORG: ${{ secrets.UP_E2E_ORG }}
+      UP_GROUP: ${{ secrets.UP_E2E_GROUP }}
+      UP_ROBOT_ID: ${{ secrets.UP_E2E_ROBOT_ID }}
+    # up test names the control planes <project>-uptest-<test>, so every run in
+    # this repo uses the same ones: run them one at a time.
+    concurrency:
+      group: e2e-control-plane
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         id: checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
+          persist-credentials: false
+
+      # Only tests/e2etest-* run on the shared cloud control plane. Other test
+      # directories (composition tests, or provisioning suites that a repo runs
+      # elsewhere, e.g. on KIND) are never picked up here. Repos without e2e
+      # tests pass without doing anything.
+      - name: Detect e2e tests
+        id: tests
+        run: |
+          shopt -s nullglob
+          tests=(tests/e2etest-*)
+          if [ ${#tests[@]} -eq 0 ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No tests/e2etest-* directories; nothing to run."
+            exit 0
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
+          echo "E2E tests: ${tests[*]}"
+
+      - name: Require e2e credentials
+        if: steps.tests.outputs.present == 'true'
+        run: |
+          missing=""
+          for v in UP_API_TOKEN UP_ORG UP_GROUP UP_ROBOT_ID; do
+            [ -n "${!v}" ] || missing="$missing UP_E2E_${v#UP_}"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing e2e secrets:$missing in environment e2e (managed in solutions-gitops-prod)"
+            exit 1
+          fi
 
       - name: Install and login with up
-        if: env.UP_API_TOKEN != '' && env.UP_ORG != ''
-        uses: upbound/action-up@53fe6395637d884c80d2bbc8c2d75d0ece776ced # v1
+        if: steps.tests.outputs.present == 'true'
+        uses: upbound/action-up@2c4d9663b902087b0808b79fe2c7ec68424d87d8 # v1
         with:
+          version: ${{ env.UP_VERSION }}
           api-token: ${{ env.UP_API_TOKEN }}
           organization: ${{ env.UP_ORG }}
 
       # doesn't work with plain token when pushing otherwise
       - name: Login to xpkg with robot
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4
+        if: steps.tests.outputs.present == 'true'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
         with:
           registry: xpkg.upbound.io
           username: ${{ env.UP_ROBOT_ID }}
           password: ${{ env.UP_API_TOKEN }}
 
       - name: Build project
+        if: steps.tests.outputs.present == 'true'
         run: up project build
 
       - name: Switch up context
+        id: ctx
+        if: steps.tests.outputs.present == 'true'
         run: up ctx ${{ env.UP_ORG }}/upbound-gcp-us-central-1/${{ env.UP_GROUP }}
 
+      # up test names its control planes <project>-uptest-<test>. Runs are
+      # serialized per repo, so one that exists now was left behind by a
+      # cancelled run and would collide with this one: delete it and wait until
+      # it is gone. Fails the run if the control planes can't be listed.
+      - name: Delete leftover e2e control planes
+        if: steps.tests.outputs.present == 'true' && steps.ctx.outcome == 'success'
+        env:
+          CLEANUP: before
+        run: &delete-control-planes |
+          # One script for both cleanup steps (YAML anchor). up ctp list ignores
+          # --group and lists the group of the current up context, which the
+          # "Switch up context" step set to UP_GROUP.
+          set -euo pipefail
+          strict=true
+          [ "${CLEANUP}" = after ] && strict=false
+          fail() {
+            if ${strict}; then echo "::error::$*"; exit 1; fi
+            echo "::warning::$*"; exit 0
+          }
+          PROJECT=$(awk '/^metadata:/{m=1; next} m && /^  name:/{print $2; exit}' upbound.yaml)
+          [ -n "${PROJECT}" ] || fail "no metadata.name in upbound.yaml"
+          stale() {
+            local out
+            out=$(up ctp list --format json) || return 1
+            # An empty group prints this text instead of JSON.
+            [ "${out}" = "No control planes found" ] && return 0
+            jq -r --arg p "${PROJECT}-uptest-" '.[].metadata.name | select(startswith($p))' <<<"${out}"
+          }
+          names=$(stale) || fail "cannot list control planes"
+          for c in ${names}; do
+            echo "Deleting control plane ${c}"
+            up ctp delete "${c}" || echo "::warning::cannot delete ${c}"
+          done
+          ${strict} || exit 0
+          # Before a run: wait until they are gone, or up test would collide.
+          for _ in $(seq 1 60); do
+            names=$(stale) || fail "cannot list control planes"
+            [ -z "${names}" ] && exit 0
+            sleep 10
+          done
+          fail "control planes still being deleted: ${names//$'\n'/ }"
+
       - name: Run e2e tests
-        run: up test run tests/* --e2e
+        if: steps.tests.outputs.present == 'true'
+        run: |
+          shopt -s nullglob
+          tests=(tests/e2etest-*)
+          up test run "${tests[@]}" --e2e
+
+      # Also after a failed or cancelled run, so nothing is left behind. Best
+      # effort: a cleanup problem only warns here.
+      - name: Delete e2e control planes
+        if: always() && steps.ctx.outcome == 'success'
+        env:
+          CLEANUP: after
+        run: *delete-control-planes
+
+  # The required check "e2e", on both events. Not the e2e job itself: its
+  # control-plane concurrency group would hold a PR's check behind queued runs.
+  # On a pull request it passes with a notice, without secrets, environment or
+  # checkout. In the merge queue it passes only if e2e-run succeeded.
+  report:
+    name: e2e
+    needs: e2e
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report the e2e result
+        env:
+          RESULT: ${{ needs.e2e.result }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
+            echo "::notice::e2e runs in the merge queue, after the PR is approved and queued."
+            exit 0
+          fi
+          echo "e2e-run: ${RESULT}"
+          [ "${RESULT}" = success ]
