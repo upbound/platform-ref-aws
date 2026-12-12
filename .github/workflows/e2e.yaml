@@ -10,23 +10,49 @@ name: End to End Testing
 # secrets here).
 #
 # Trust model: PR code reaches the e2e robot's Upbound credentials only after
-# review, in the merge queue: they are secrets of the environment e2e (not
-# repository secrets), which only gh-readonly-queue/main/* may use. A PR's
-# workflow and test changes run in the queue too, so .github/ and tests/ need a
-# code owner's review (the synced .github/CODEOWNERS plus the branch protection
-# rule requiring code-owner reviews). The GITHUB_TOKEN is read-only and not left
-# in the checkout.
+# review, in the merge queue or in a pre-merge run a reviewer approved (below):
+# they are secrets of the environment e2e (not repository secrets), which only
+# gh-readonly-queue/main/* may use, and of the environment e2e-pr, whose
+# reviewers approve each run. A PR's workflow and test changes run in the queue
+# too, so .github/ and tests/ need a code owner's review (the synced
+# .github/CODEOWNERS plus the branch protection rule requiring code-owner
+# reviews). The GITHUB_TOKEN is read-only and not left in the checkout.
 #
-# This replaces a pull_request_target workflow gated by the run-e2e-tests label:
-# GitHub blocks pull_request_target on public repositories by default, and it ran
-# PR code with the secrets before review (a later push kept the label).
+# Pre-merge run (escape hatch): a person adding the label run-e2e-tests to a PR
+# from a branch of this repo starts e2e-run (pre-merge) on the PR's merge commit
+# as of that event, in the environment e2e-pr. It gets the secrets only once a
+# reviewer approves that run, so after a push, remove the label, add it again
+# and approve anew. The approval is the gate, not the label: review the PR's
+# code, this workflow included, before approving. Fork PRs never start it, nor
+# does a bot adding the label. The PR can be queued without it (it isn't the
+# check e2e). It holds the e2e-control-plane lock while it waits for approval
+# and while it runs, so queue runs wait: approve or reject it promptly. A queue
+# run that waits past the queue's checkResponseTimeoutMinutes drops its PR from
+# the queue. Ask for one at a time: GitHub keeps one job waiting for the lock
+# and cancels the one before it, which can be a queue run.
+#
+# e2e-pr needs (gitops/configs/github in upbound/sa-up): required reviewers =
+# the maintainers team; canAdminsBypass: false (admins could otherwise start the
+# run without an approval); preventSelfReview: false (maintainers approve runs
+# they asked for; true blocks whoever added the label, not the PR author); no
+# branch policy; the same 4 UP_E2E_* secrets as e2e.
+#
+# Break glass: a bypass actor of the main ruleset (bypassActors, see
+# gitops/configs/github in upbound/sa-up) can merge a PR past the queue and its
+# checks (gh pr merge --admin); GitHub records each bypass in rule insights.
+#
+# This replaces a pull_request_target workflow that the run-e2e-tests label
+# started: GitHub blocks pull_request_target on public repositories by default,
+# and it ran PR code with the secrets before review (a later push kept the
+# label). Now the label only asks for a run that a reviewer approves.
 #
 # Repos without tests/e2etest-* pass this check trivially.
 
 on:
   # On pull_request the required check e2e passes with a notice; e2e itself
-  # runs on merge_group.
-  pull_request: {}
+  # runs on merge_group. labeled starts the pre-merge run.
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
   merge_group: {}
 
 permissions:
@@ -45,22 +71,23 @@ jobs:
     # Real clusters and databases: the slowest suites take about 90 minutes.
     # Keep this below the merge queue's checkResponseTimeoutMinutes.
     timeout-minutes: 180
-    env:
+    env: &e2e-env
       UP_API_TOKEN: ${{ secrets.UP_E2E_API_TOKEN }}
       UP_ORG: ${{ secrets.UP_E2E_ORG }}
       UP_GROUP: ${{ secrets.UP_E2E_GROUP }}
       UP_ROBOT_ID: ${{ secrets.UP_E2E_ROBOT_ID }}
     # up test names the control planes <project>-uptest-<test>, so every run in
     # this repo uses the same ones: run them one at a time.
-    concurrency:
+    concurrency: &e2e-lock
       group: e2e-control-plane
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    steps:
+    steps: &e2e-steps
       - name: Checkout
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # Empty on pull_request: the event's commit (github.sha).
           ref: ${{ github.event.merge_group.head_sha }}
           persist-credentials: false
 
@@ -89,7 +116,7 @@ jobs:
             [ -n "${!v}" ] || missing="$missing UP_E2E_${v#UP_}"
           done
           if [ -n "$missing" ]; then
-            echo "::error::Missing e2e secrets:$missing in environment e2e (managed in solutions-gitops-prod)"
+            echo "::error::Missing e2e secrets:$missing in environment e2e or e2e-pr (managed in solutions-gitops-prod)"
             exit 1
           fi
 
@@ -175,6 +202,23 @@ jobs:
         env:
           CLEANUP: after
         run: *delete-control-planes
+
+  # The pre-merge run (see the header): e2e-run's steps in the environment
+  # e2e-pr. The report job doesn't need it, so the check e2e never waits for an
+  # approval.
+  e2e-pr:
+    name: e2e-run (pre-merge)
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'labeled'
+      && github.event.label.name == 'run-e2e-tests'
+      && github.event.sender.type != 'Bot'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    environment: e2e-pr
+    timeout-minutes: 180
+    env: *e2e-env
+    concurrency: *e2e-lock
+    runs-on: ubuntu-24.04
+    steps: *e2e-steps
 
   # The required check "e2e", on both events. Not the e2e job itself: its
   # control-plane concurrency group would hold a PR's check behind queued runs.

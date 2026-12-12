@@ -54,4 +54,4 @@ jobs:
         run: |
           PROJECT_NAME=$(yq '.metadata.name' upbound.yaml)
           PACKAGE_REF="${{ env.XPKG_REGISTRY }}/${{ env.UP_ORG }}/${PROJECT_NAME}:${{ inputs.version }}"
-          up alpha xpkg append --extensions-root=./extensions ${PACKAGE_REF}
+          up alpha xpkg append --extensions-root=./extensions "${PACKAGE_REF}"
