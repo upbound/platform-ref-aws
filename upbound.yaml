@@ -15,10 +15,6 @@ spec:
   dependsOn:
   - apiVersion: pkg.crossplane.io/v1
     kind: Configuration
-    package: xpkg.upbound.io/upbound/configuration-aws-lb-controller
-    version: v2.0.1
-  - apiVersion: pkg.crossplane.io/v1
-    kind: Configuration
     package: xpkg.upbound.io/upbound/configuration-aws-network
     version: v2.0.0
   - apiVersion: pkg.crossplane.io/v1
@@ -45,6 +41,10 @@ spec:
     kind: Function
     package: xpkg.upbound.io/crossplane-contrib/function-auto-ready
     version: '>=v0.0.0'
+  - apiVersion: pkg.crossplane.io/v1
+    kind: Configuration
+    package: xpkg.upbound.io/upbound/configuration-aws-lb-controller
+    version: v2.0.1
   description: |
     This reference platform Configuration for Kubernetes and Data Services
     is a starting point to build, run, and operate your own internal cloud
