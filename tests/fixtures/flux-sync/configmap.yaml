@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flux-e2e-sync
+  namespace: flux-system
+data:
+  purpose: "Applied by Flux from tests/fixtures/flux-sync in the platform-ref-aws e2e test."
