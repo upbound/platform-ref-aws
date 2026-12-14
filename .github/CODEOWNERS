@@ -6,3 +6,9 @@
 # review. Everything else needs the normal approving review.
 /.github/ @upbound/team-solutions @haarchri
 /tests/ @upbound/team-solutions @haarchri
+
+# Except the Python test dependency pins: no owner, so Renovate's own approval
+# merges those bumps (after the 3-day release age and e2e in the merge queue).
+# Test code and hook scripts under tests/ still need a code owner. Must stay
+# below /tests/: the last matching line wins.
+/tests/**/pyproject.toml

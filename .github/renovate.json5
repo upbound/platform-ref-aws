@@ -5,9 +5,16 @@
     'helpers:pinGitHubActionDigests',
     ':semanticCommits',
   ],
+  // The Mend Renovate app's org default is Silent (mode=silent): Renovate scans
+  // but opens no PRs or Dependency Dashboard until someone approves updates in
+  // the Mend portal. Repo config overrides it (same as the functions config).
+  mode: 'full',
   rebaseWhen: 'auto',
   rebaseLabel: 'rebase',
-  prConcurrentLimit: 5,
+  // Every automerge runs real e2e in the merge queue, and e2e runs one at a time
+  // per repo. Start slow across ~36 repos; raise once the backlog has drained.
+  prConcurrentLimit: 2,
+  prHourlyLimit: 1,
   autoApprove: true,
   automerge: true,
   automergeType: 'pr',
@@ -38,6 +45,47 @@
     fileMatch: ['(^|/)examples/.*\\.ya?ml$']
   },
   packageRules: [
+    {
+      // Every update waits 3 days after its release, so a compromised version is
+      // more likely to be caught upstream first. Security fixes are not delayed:
+      // Renovate force-applies vulnerabilityAlerts, which has no minimumReleaseAge.
+      matchUpdateTypes: [
+        'major',
+        'minor',
+        'patch',
+        'pin',
+        'digest',
+        'pinDigest',
+      ],
+      minimumReleaseAge: '3 days',
+    },
+    {
+      // No release date: digests and Crossplane packages (xpkg.upbound.io
+      // publishes none). With the default (timestamp-required) they would wait
+      // forever; let them through when the date is unknown.
+      matchUpdateTypes: [
+        'digest',
+        'pinDigest',
+      ],
+      minimumReleaseAgeBehaviour: 'timestamp-optional',
+    },
+    {
+      matchManagers: [
+        'crossplane',
+        'custom.regex',
+      ],
+      minimumReleaseAgeBehaviour: 'timestamp-optional',
+    },
+    {
+      // Major updates (Helm charts, actions, packages) can change behaviour that
+      // e2e only partly covers: they still run e2e but wait for a human review.
+      // Security fixes merge themselves even when major (vulnerabilityAlerts).
+      matchUpdateTypes: [
+        'major',
+      ],
+      autoApprove: false,
+      automerge: false,
+    },
     {
       // Repo-specific workflows only; the synced ones are ignored above.
       matchFileNames: [
@@ -97,6 +145,23 @@
       registryUrlTemplate: '{{{registryUrl}}}',
     },
   ],
+  // Security fixes: for a dependency with a published advisory (OSV data),
+  // Renovate opens a PR right away, without the 3-day wait.
+  osvVulnerabilityAlerts: true,
+  vulnerabilityAlerts: {
+    // One PR for all open advisories in a repo: e2e runs one at a time per repo,
+    // so fewer PRs land faster.
+    groupName: 'security fixes',
+    labels: [
+      'automated',
+      'security',
+    ],
+    // Explicit, although the top level sets them: Renovate force-applies this
+    // block to security updates, so no rule can override them.
+    autoApprove: true,
+    automerge: true,
+    automergeType: 'pr',
+  },
   "git-submodules": {
      "enabled": true
   }
