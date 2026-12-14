@@ -315,6 +315,7 @@ _items = [
                 awsplatformv1alpha1.Network{
                     metadata = {
                         name: "platform-ref-aws-network"
+                        namespace: "default"
                         annotations = {
                             "crossplane.io/composition-resource-name" = "Network"
                         }
@@ -357,6 +358,7 @@ _items = [
                 gitopsv1alpha1.Flux{
                     metadata = {
                         name: "platform-ref-aws-flux"
+                        namespace: "default"
                         annotations = {
                             "crossplane.io/composition-resource-name" = "Flux"
                         }
@@ -401,6 +403,7 @@ _items = [
                 awsplatformv1alpha1.EKS{
                     metadata = {
                         name: "platform-ref-aws-eks"
+                        namespace: "default"
                         annotations = {
                             "crossplane.io/composition-resource-name" = "EKS"
                         }
@@ -436,6 +439,7 @@ _items = [
                 awsplatformv1alpha1.AWSLBController{
                     metadata = {
                         name: "platform-ref-aws-lb-controller"
+                        namespace: "default"
                         annotations = {
                             "crossplane.io/composition-resource-name" = "AWSLBController"
                         }
