@@ -18,7 +18,7 @@
   autoApprove: true,
   automerge: true,
   automergeType: 'pr',
-  baseBranches: [
+  baseBranchPatterns: [
     'main',
   ],
   // e2e runs in the merge queue for every PR (no run-e2e-tests label any more).
@@ -42,7 +42,7 @@
     '.github/workflows/yamllint.yaml',
   ],
   crossplane: {
-    fileMatch: ['(^|/)examples/.*\\.ya?ml$']
+    managerFilePatterns: ['/(^|/)examples/.*\\.ya?ml$/'],
   },
   packageRules: [
     {
@@ -94,15 +94,31 @@
       groupName: 'github-actions dependencies',
     },
     {
+      // One PR for all upbound.yaml updates (Renovate keeps majors in their own
+      // PR). up and Crossplane select one version per package, so moving a
+      // provider family or a configuration chain to a new major only builds
+      // when every dependency moves in the same PR.
       matchFileNames: [
         'upbound.yaml',
       ],
       groupName: 'crossplane dependencies',
     },
     {
+      // Keep the constraint style when bumping: ~2.6.0 -> ~2.7.0 (providers and
+      // functions float within a minor), v1.2.0 -> v1.3.0 (configurations exact).
+      matchManagers: ['custom.regex'],
+      matchFileNames: ['upbound.yaml'],
+      rangeStrategy: 'replace',
+    },
+    {
+      // Example manifests only: their PRs wait for a tick in the Dependency
+      // Dashboard instead of opening by themselves, so they don't take the
+      // prConcurrentLimit slots that the upbound.yaml dependency updates need
+      // (in the canary, stale examples PRs held both slots).
       matchManagers: ['crossplane'],
       matchFileNames: ['examples/**'],
-      groupName: 'examples'
+      groupName: 'examples',
+      dependencyDashboardApproval: true,
     },
     {
       // poetry supersedes pep621 for a pyproject.toml without a pep621 lockfile
@@ -121,21 +137,25 @@
   customManagers: [
     {
       customType: 'regex',
-      description: 'Bump providers/functions/configurations in upbound.yaml',
-      fileMatch: [
-        'upbound.yaml',
+      description: 'Bump providers/functions/configurations in upbound.yaml dependsOn',
+      // Matches each dependsOn entry's package and version lines. Only versions of
+      // the form [~][v]X.Y[.Z]: bare majors (v2) and ranges (>=v0.0.0) are left
+      // alone. The v is optional because Renovate writes ~vX.Y.Z back as ~X.Y.Z.
+      managerFilePatterns: [
+        '/(^|/)upbound\\.yaml$/',
       ],
       matchStrings: [
-        '#\\s*renovate:\\s*datasource=(?<datasource>[^\\s]+)\\s+depName=(?<depName>[^\\s]+)\\s*\\n\\s*version:\\s*"(?<currentValue>[^"]+)"',
+        '(?:package|provider|function|configuration):\\s*(?<depName>xpkg\\.upbound\\.io/[^\\s]+)\\s*\\n\\s*version:\\s*[\'"]?(?<currentValue>~?v?\\d+\\.\\d+(?:\\.\\d+)?)[\'"]?\\s*\\n',
       ],
-      datasourceTemplate: '{{{datasource}}}',
-      depNameTemplate: '{{{depName}}}',
+      datasourceTemplate: 'docker',
+      // npm versioning understands ~ ranges; semver versioning rejects ~v2.6.
+      versioningTemplate: 'npm',
     },
     {
       customType: 'regex',
       description: 'Bump Helm chart versions embedded in the Python composition functions',
-      fileMatch: [
-        '^functions/.*\\.py$',
+      managerFilePatterns: [
+        '/^functions/.*\\.py$/',
       ],
       matchStrings: [
         '#\\s*renovate:\\s*datasource=(?<datasource>[^\\s]+)\\s+depName=(?<depName>[^\\s]+)\\s+registryUrl=(?<registryUrl>[^\\s]+)\\s*\\n\\s*"version":\\s*"(?<currentValue>[^"]+)"',
