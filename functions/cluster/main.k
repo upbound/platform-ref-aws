@@ -270,7 +270,7 @@ _items = [
         spec: {
             replayDeletion = True
             by: {
-                apiVersion = "helm.crossplane.io/v1beta1"
+                apiVersion = "helm.m.crossplane.io/v1beta1"
                 kind = "Release"
                 resourceSelector: {
                     matchLabels: {
@@ -288,6 +288,11 @@ _items = [
         }
     }
     
+    # A labeled app's Release must be uninstalled while the AWS Load Balancer
+    # Controller still runs, or the load balancers and security groups it made
+    # for the app's Ingress / Service leak and block VPC deletion. Guard on the
+    # app's Release rather than its XR: an XR is gone as soon as it is deleted,
+    # before its composed Release has finished uninstalling.
     {
         apiVersion: "protection.crossplane.io/v1beta1"
         kind: "Usage"
@@ -300,8 +305,8 @@ _items = [
         spec: {
             replayDeletion = True
             by: {
-                apiVersion = "platform.upbound.io/v1alpha1"
-                kind = "XApp"
+                apiVersion = "helm.m.crossplane.io/v1beta1"
+                kind = "Release"
                 resourceSelector: {
                     matchLabels: {
                         "platform.upbound.io/deletion-ordering" = "enabled"
