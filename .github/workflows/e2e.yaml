@@ -59,6 +59,16 @@ name: End to End Testing
 # the run fails, lists them (job summary, artifact e2e-leaks) for a manual
 # cleanup, and still deletes the control plane, which would otherwise cost
 # money and block the next run. See "Check for leaked resources".
+#
+# Retry of early aborts: chainsaw (inside up test) ends an assert at the first
+# read error that isn't NotFound (a 503/504 without Retry-After, a 401 when the
+# org token expires, a connection outage over ~10 s) and then prints the last
+# mismatch, e.g. Ready "False", exactly as if the test had timed out. Only the
+# time gives it away: the assert failed long before the test's timeoutSeconds.
+# A test directory that failed that way runs once more, from a clean state
+# (the teardown above), if the job has the time left. The job summary lists
+# each retry with its elapsed time and timeout, so these flakes stay visible.
+# See "Run e2e tests".
 
 on:
   # On pull_request the required check e2e passes with a notice; e2e itself
@@ -113,12 +123,14 @@ jobs:
       contents: read
     # Real clusters and databases: the slowest suites take about 90 minutes.
     # Keep this below the merge queue's checkResponseTimeoutMinutes.
-    timeout-minutes: 180
+    timeout-minutes: &job-minutes 180
     env: &e2e-env
       UP_API_TOKEN: ${{ secrets.UP_E2E_API_TOKEN }}
       UP_ORG: ${{ secrets.UP_E2E_ORG }}
       UP_GROUP: ${{ secrets.UP_E2E_GROUP }}
       UP_ROBOT_ID: ${{ secrets.UP_E2E_ROBOT_ID }}
+      # For the retry's check of the time left (timeout-minutes can't read env).
+      E2E_JOB_MINUTES: *job-minutes
     # up test names the control planes <project>-uptest-<test>, so every run in
     # this repo uses the same ones: run them one at a time.
     concurrency: &e2e-lock
@@ -141,6 +153,8 @@ jobs:
       - name: Detect e2e tests
         id: tests
         run: |
+          # The job's start, for the retry's check of the time left.
+          echo "E2E_START=$(date +%s)" >> "$GITHUB_ENV"
           shopt -s nullglob
           tests=(tests/e2etest-*)
           if [ ${#tests[@]} -eq 0 ]; then
@@ -199,7 +213,8 @@ jobs:
         env:
           MODE: before
         run: &teardown |
-          # One script for both teardown steps (YAML anchor).
+          # One script for the three teardown steps (YAML anchor): before the
+          # tests (MODE=before), before a retry (retry) and after (after).
           #
           # For each of this repo's e2e control planes, until no managed
           # resource is left or the tests' longest cleanupTimeoutSeconds passed
@@ -326,12 +341,13 @@ jobs:
             echo "leaked=true" >> "${GITHUB_OUTPUT}"
             echo "::error title=e2e leak::Managed resources left on${leaked}; deleted the control plane(s) anyway. Delete the cloud resources by hand (job summary, artifact e2e-leaks) and fix the teardown."
             # Before a run the leak is an earlier run's (e.g. cancelled): report
-            # it, but don't fail this run for it.
-            [ "${MODE}" = after ] && exit 1
+            # it, but don't fail this run for it. Before a retry it is the failed
+            # attempt's: fail (no retry).
+            [ "${MODE}" = before ] || exit 1
           fi
           [ "${MODE}" = after ] && exit 0
-          # Before a run: wait until the deleted control planes are gone, or up
-          # test would collide with them.
+          # Before a run or a retry: wait until the deleted control planes are
+          # gone, or up test would collide with them.
           for _ in $(seq 1 60); do
             out=$(up ctp list --format json) || { echo "::error::cannot list control planes"; exit 1; }
             [ "${out}" = "No control planes found" ] && exit 0
@@ -348,10 +364,111 @@ jobs:
       - name: Run e2e tests
         id: run
         if: steps.tests.outputs.present == 'true'
-        run: |
+        env:
+          ATTEMPT: 1
+        run: &e2e-run |
+          # One script for both attempts (YAML anchor): attempt 1 runs every
+          # tests/e2etest-* directory, attempt 2 (step "Retry e2e tests that
+          # ended early") those in RETRY. One up test run per directory, each
+          # with its own log, so a failed directory can be retried alone.
+          #
+          # Attempt 1 marks a failed directory for the retry only if each of
+          # its failed tests ended early on an assert: chainsaw's apply test
+          # (apply the manifests, assert their conditions) failed on an assert
+          # in less than 80% of the test's timeoutSeconds, and up wasn't
+          # interrupted (a cancelled job prints "Interrupted. Cleaning up" and
+          # looks the same). A real timeout (elapsed ~ timeoutSeconds), a setup
+          # or apply error, a failed delete, or a log this doesn't recognize is
+          # not retried. If any failure isn't retried, a retry can't make the
+          # run pass: the step fails right away.
+          #
+          # errexit off: a failed test or a grep without a match must not end
+          # the loop.
+          set +e
+          set -uo pipefail
           shopt -s nullglob
-          tests=(tests/e2etest-*)
-          up test run "${tests[@]}" --e2e --skip-control-plane-cleanup
+          # A directory's timeoutSeconds, one per test (up requires it).
+          timeouts() {
+            grep -rhoE --include='*.k' --include='*.py' --include='*.yaml' --include='*.yml' \
+              '(^|[^A-Za-z_])timeoutSeconds *[:=] *[0-9]+' "$1" | grep -oE '[0-9]+$'
+          }
+          if [ "${ATTEMPT}" = 1 ]; then
+            tests=(tests/e2etest-*)
+          else
+            read -ra tests <<<"${RETRY}"
+            # The time left until timeout-minutes must cover the retried tests'
+            # timeouts plus 30 minutes for setup and the leak check's teardown;
+            # a job timeout would kill the retry and skip that teardown.
+            need=1800
+            for t in "${tests[@]}"; do
+              need=$(( need + $(timeouts "${t}" | awk '{s += $1} END {print s + 0}') ))
+            done
+            left=$(( E2E_JOB_MINUTES * 60 - ($(date +%s) - E2E_START) ))
+            if [ "${left}" -lt "${need}" ]; then
+              msg="No retry: it needs about $(( need / 60 )) min, the job has $(( left / 60 )) min left."
+              echo "- ❌ ${msg}" >> "${GITHUB_STEP_SUMMARY}"
+              echo "::error title=e2e retry::${msg}"
+              exit 1
+            fi
+          fi
+          failed=() retry=()
+          for t in "${tests[@]}"; do
+            log="${RUNNER_TEMP}/e2e-${t##*/}-${ATTEMPT}.log"
+            if up test run "${t}" --e2e --skip-control-plane-cleanup 2>&1 | tee "${log}"; then
+              [ "${ATTEMPT}" = 2 ] && echo "- ✅ \`${t}\` passed on the retry." >> "${GITHUB_STEP_SUMMARY}"
+              continue
+            fi
+            failed+=("${t}")
+            if [ "${ATTEMPT}" = 2 ]; then
+              echo "- ❌ \`${t}\` failed again on the retry." >> "${GITHUB_STEP_SUMMARY}"
+              continue
+            fi
+            # From up's summary "Failed tests: N" and, per failed test,
+            # chainsaw's "--- FAIL: chainsaw/apply (749.56s)" and its
+            # "| ASSERT | ERROR |" line (colored: [^|]* skips the codes).
+            n=$(grep -oE 'Failed tests: +[0-9]+' "${log}" | grep -oE '[0-9]+$' | tail -1)
+            budget=$(timeouts "${t}" | sort -n | head -1)
+            secs=$(grep -oE -- '--- FAIL: chainsaw/apply \([0-9.]+s\)' "${log}" | grep -oE '[0-9.]+s' | tr -d s)
+            applies=$(grep -c . <<<"${secs}")
+            asserts=$(grep -cE '\|[^|]*ASSERT[^|]*\|[^|]*ERROR[^|]*\|' "${log}")
+            early=$(awk -v b="${budget:-0}" 'NF && $1 < 0.8 * b {n++} END {print n + 0}' <<<"${secs}")
+            took=$(awk -v b="${budget:-0}" 'NF {printf "%s%d s of its %d s timeoutSeconds (%d%%)", (NR > 1 ? ", " : ""), $1, b, (b ? 100 * $1 / b : 0)}' <<<"${secs}")
+            if grep -q 'Interrupted. Cleaning up' "${log}"; then why="up was interrupted"
+            elif [ -z "${n}" ] || [ -z "${budget}" ]; then why="no up test summary or timeoutSeconds found"
+            elif [ "${applies}" -ne "${n}" ] || [ "${asserts}" -ne "${n}" ]; then why="not an assert failure (setup, apply or delete)"
+            elif [ "${early}" -ne "${n}" ]; then why="the assert ran ${took}: a real timeout"
+            else
+              retry+=("${t}")
+              echo "- ⚠️ \`${t}\`: the assert ended after ${took}, without an interrupt: an early abort (chainsaw ends an assert on a transient API error and reports the last mismatch, as on a timeout). Retrying once, after a teardown." >> "${GITHUB_STEP_SUMMARY}"
+              continue
+            fi
+            echo "- ❌ \`${t}\` failed; no retry: ${why}." >> "${GITHUB_STEP_SUMMARY}"
+          done
+          [ "${#failed[@]}" -eq 0 ] && exit 0
+          if [ "${ATTEMPT}" = 1 ] && [ "${#retry[@]}" -eq "${#failed[@]}" ]; then
+            echo "retry=${retry[*]}" >> "${GITHUB_OUTPUT}"
+            echo "::warning title=e2e retry::${retry[*]}: the assert ended early (job summary). Retrying once, after a teardown."
+            exit 0
+          fi
+          exit 1
+
+      # Only after attempt 1 passed with early aborts to retry (step output
+      # retry): tear their control planes down to a clean state first, with
+      # the leak check. A leak fails the run instead of a retry.
+      - name: Tear down before the retry
+        id: reset
+        if: steps.run.outputs.retry != ''
+        env:
+          MODE: retry
+        run: *teardown
+
+      - name: Retry e2e tests that ended early
+        id: retry
+        if: steps.run.outputs.retry != ''
+        env:
+          ATTEMPT: 2
+          RETRY: ${{ steps.run.outputs.retry }}
+        run: *e2e-run
 
       # Also after a failed or cancelled run. Fails the run when managed
       # resources remain (a leak) and keeps their control plane.
@@ -365,7 +482,9 @@ jobs:
       # The leaked managed resources (full objects: external names, IDs), for
       # the manual cleanup.
       - name: Upload the leaked resources
-        if: always() && (steps.before.outputs.leaked == 'true' || steps.leaks.outputs.leaked == 'true')
+        if: >-
+          always() && (steps.before.outputs.leaked == 'true' || steps.reset.outputs.leaked == 'true'
+          || steps.leaks.outputs.leaked == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-leaks-${{ github.job }}
@@ -384,7 +503,7 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
     environment: e2e-pr
     permissions: *e2e-permissions
-    timeout-minutes: 180
+    timeout-minutes: *job-minutes
     env: *e2e-env
     concurrency: *e2e-lock
     runs-on: ubuntu-24.04
