@@ -26,12 +26,13 @@
     'automated',
   ],
   ignorePaths: [
-    // Renovate defaults minus '**/examples/**' and '**/tests/**' (so pep621 pins under tests/ are watched)
+    // Renovate defaults minus '**/examples/**', '**/tests/**' and '**/test/**',
+    // so the pins in tests/ are watched (Python tests keep their code in
+    // tests/<name>/test/).
     '**/node_modules/**',
     '**/bower_components/**',
     '**/vendor/**',
     '**/__tests__/**',
-    '**/test/**',
     '**/__fixtures__/**',
     // Synced from upbound/sa-up (gitops/shared-files). Renovate bumps them there;
     // bumping them here too gets overwritten (and looks like a downgrade) on the next sync.
@@ -98,10 +99,23 @@
       // PR). up and Crossplane select one version per package, so moving a
       // provider family or a configuration chain to a new major only builds
       // when every dependency moves in the same PR.
+      // The packages the e2e tests install go in the same PR: a test installs
+      // them next to the project's own dependencies, so they move together.
       matchFileNames: [
         'upbound.yaml',
+        'tests/e2etest-*/**',
       ],
       groupName: 'crossplane dependencies',
+    },
+    {
+      // The Crossplane version the e2e tests run on gets its own PR, so a UXP
+      // release that breaks the tests doesn't hold back the package updates.
+      // A package that needs a newer Crossplane (configuration-aws-network
+      // >= v2.1 needs 2.1) goes green once this PR has merged.
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['crossplane'],
+      matchFileNames: ['tests/e2etest-*/**'],
+      groupName: 'e2e crossplane version',
     },
     {
       // Keep the constraint style when bumping: ~2.6.0 -> ~2.7.0 (providers and
@@ -150,6 +164,40 @@
       datasourceTemplate: 'docker',
       // npm versioning understands ~ ranges; semver versioning rejects ~v2.6.
       versioningTemplate: 'npm',
+    },
+    {
+      customType: 'regex',
+      description: 'Bump packages the e2e tests install (extraResources/initResources)',
+      // "xpkg.upbound.io/<org>/<name>:vX.Y.Z" in KCL or Python e2e tests.
+      managerFilePatterns: [
+        '/^tests/e2etest-[^/]+/.*\\.(k|py)$/',
+      ],
+      matchStrings: [
+        '"(?<depName>xpkg\\.upbound\\.io/[a-z0-9._/-]+):(?<currentValue>v?\\d+\\.\\d+\\.\\d+)"',
+      ],
+      datasourceTemplate: 'docker',
+      versioningTemplate: 'npm',
+    },
+    {
+      customType: 'regex',
+      description: 'Bump the Crossplane (UXP) version the e2e tests run on',
+      // crossplane.version = "2.1.4-up.2" (KCL) / Crossplane(version="2.1.4-up.2")
+      // (Python). The -up.N suffix only occurs in UXP versions.
+      // Source: the repository Spaces itself lists to decide which versions a
+      // control plane may use (upbound/spaces xpversionconfigmap reconciler:
+      // <registry>/crossplane, tags matching X.Y.Z-up.N; the v-prefixed tags
+      // aren't offered). Spaces also caps the minor (currently 2.5), so a new
+      // minor can show up here before the Space accepts it: its e2e then fails.
+      managerFilePatterns: [
+        '/^tests/e2etest-[^/]+/.*\\.(k|py)$/',
+      ],
+      matchStrings: [
+        'version\\s*[:=]\\s*"(?<currentValue>\\d+\\.\\d+\\.\\d+-up\\.\\d+)"',
+      ],
+      datasourceTemplate: 'docker',
+      depNameTemplate: 'crossplane',
+      packageNameTemplate: 'xpkg.upbound.io/spaces-artifacts/crossplane',
+      versioningTemplate: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-up\\.(?<build>\\d+)$',
     },
     {
       customType: 'regex',
