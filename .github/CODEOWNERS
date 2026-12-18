@@ -12,3 +12,10 @@
 # Test code and hook scripts under tests/ still need a code owner. Must stay
 # below /tests/: the last matching line wins.
 /tests/**/pyproject.toml
+
+# And the KCL e2e test definitions: Renovate bumps the package and Crossplane
+# versions pinned there (renovate.json5, custom managers), so those PRs merge
+# with Renovate's own approval too. They are data rendered into manifests; hook
+# scripts they point to and the Python e2e tests (tests/*/test/) keep their code
+# owner. Any other change to them still needs the normal approving review.
+/tests/e2etest-*/main.k
