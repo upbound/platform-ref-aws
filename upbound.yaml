@@ -36,7 +36,7 @@ spec:
   - apiVersion: pkg.crossplane.io/v1
     kind: Configuration
     package: xpkg.upbound.io/upbound/configuration-gitops-flux
-    version: v2.0.2
+    version: v2.0.3
   - apiVersion: pkg.crossplane.io/v1
     kind: Function
     package: xpkg.upbound.io/crossplane-contrib/function-auto-ready
@@ -44,7 +44,7 @@ spec:
   - apiVersion: pkg.crossplane.io/v1
     kind: Configuration
     package: xpkg.upbound.io/upbound/configuration-aws-lb-controller
-    version: v2.0.1
+    version: v2.0.2
   description: |
     This reference platform Configuration for Kubernetes and Data Services
     is a starting point to build, run, and operate your own internal cloud
