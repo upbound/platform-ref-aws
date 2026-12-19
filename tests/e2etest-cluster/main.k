@@ -11,7 +11,7 @@ _items = [
         metadata.name: "e2etest-cluster"
         spec= {
             crossplane.autoUpgrade.channel: "None"
-            crossplane.version = "2.0.2-up.5"
+            crossplane.version = "2.5.0-up.1"
             defaultConditions: ["Ready"]
             manifests: [
                 # Cluster test instance (XR)
@@ -135,7 +135,7 @@ _items = [
                         name: "upbound-provider-family-aws"
                     }
                     spec = {
-                        package: "xpkg.upbound.io/upbound/provider-family-aws:v2.4.0"
+                        package: "xpkg.upbound.io/upbound/provider-family-aws:v2.10.0"
                     }
                 }
             ]

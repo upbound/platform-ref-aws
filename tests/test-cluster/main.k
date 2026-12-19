@@ -246,7 +246,7 @@ _items = [
                     spec = {
                         replayDeletion: True
                         by = {
-                            apiVersion: "helm.crossplane.io/v1beta1"
+                            apiVersion: "helm.m.crossplane.io/v1beta1"
                             kind: "Release"
                             resourceSelector = {
                                 matchLabels = {
@@ -270,8 +270,8 @@ _items = [
                     spec = {
                         replayDeletion: True
                         by = {
-                            apiVersion: "platform.upbound.io/v1alpha1"
-                            kind: "XApp"
+                            apiVersion: "helm.m.crossplane.io/v1beta1"
+                            kind: "Release"
                             resourceSelector = {
                                 matchLabels = {
                                     "platform.upbound.io/deletion-ordering": "enabled"
