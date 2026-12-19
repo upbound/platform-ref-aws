@@ -295,7 +295,9 @@ jobs:
                 .items[] | select(.metadata.deletionTimestamp != null)
                 | select((.metadata.deletionTimestamp | fromdateiso8601) <= $now - $stall)
                 | (.apiVersion | split("/")[0]) as $g
-                | if .metadata.annotations["crossplane.io/external-create-pending"] != null then "pending \(ref)"
+                | (.metadata.annotations // {}) as $a
+                # As crossplane-runtime ExternalCreateIncomplete: pending newer than succeeded/failed.
+                | if ($a["crossplane.io/external-create-pending"] // "") > ([$a["crossplane.io/external-create-succeeded"] // "", $a["crossplane.io/external-create-failed"] // ""] | max) then "pending \(ref)"
                   elif ($g | test("^(kubernetes|helm)\\.m\\.crossplane\\.io$"))
                     and ((.spec.managementPolicies // ["*"]) | any(. == "*" or . == "Delete")) then "policy \(ref)"
                   elif ($g | test("^(kubernetes|helm)\\.crossplane\\.io$"))
