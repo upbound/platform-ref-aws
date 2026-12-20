@@ -241,7 +241,8 @@ jobs:
           up ctx "${BASE}" >/dev/null || { echo "::error::cannot switch up context"; exit 1; }
           out=$(up ctp list --format json) || { echo "::error::cannot list control planes"; exit 1; }
           [ "${out}" = "No control planes found" ] && out='[]'
-          ctps=$(jq -r --arg p "${PROJECT}-uptest-" '.[] | select(.metadata.deletionTimestamp == null) | .metadata.name | select(startswith($p))' <<<"${out}")
+          # A test without metadata.name gets <project>-uptest, without the suffix.
+          ctps=$(jq -r --arg p "${PROJECT}-uptest" '.[] | select(.metadata.deletionTimestamp == null) | .metadata.name | select(. == $p or startswith($p + "-"))' <<<"${out}")
           # Before a run, an e2e control plane already being deleted (e.g. by the
           # previous run) must still be waited for below, or up test collides with it.
           [ -z "${ctps}" ] && echo "No e2e control planes to tear down."
@@ -413,7 +414,7 @@ jobs:
           for _ in $(seq 1 60); do
             out=$(up ctp list --format json) || { echo "::error::cannot list control planes"; exit 1; }
             [ "${out}" = "No control planes found" ] && exit 0
-            left=$(jq -r --arg p "${PROJECT}-uptest-" '.[].metadata.name | select(startswith($p))' <<<"${out}")
+            left=$(jq -r --arg p "${PROJECT}-uptest" '.[].metadata.name | select(. == $p or startswith($p + "-"))' <<<"${out}")
             [ -z "${left}" ] && exit 0
             sleep 10
           done
