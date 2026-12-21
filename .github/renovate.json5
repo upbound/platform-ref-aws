@@ -147,6 +147,13 @@
       matchFileNames: ['tests/**'],
       groupName: 'python test dependencies',
     },
+    {
+      // crossplane-function-sdk-python pins grpcio exactly; a grpcio bump on
+      // its own can't install. It moves with the SDK (adjust it in that PR).
+      matchManagers: ['pep621', 'poetry', 'pip_requirements'],
+      matchPackageNames: ['grpcio', 'grpcio-tools'],
+      enabled: false,
+    },
   ],
   customManagers: [
     {
