@@ -25,7 +25,7 @@ name: End to End Testing
 # and approve anew. The approval is the gate, not the label: review the PR's
 # code, this workflow included, before approving. Fork PRs never start it, nor
 # does a bot adding the label. The PR can be queued without it (it isn't the
-# check e2e). It holds the e2e-control-plane lock while it waits for approval
+# check e2e). It holds the e2e lock while it waits for approval
 # and while it runs, so queue runs wait: approve or reject it promptly. A queue
 # run that waits past the queue's checkResponseTimeoutMinutes drops its PR from
 # the queue. Ask for one at a time: GitHub keeps one job waiting for the lock
@@ -133,7 +133,7 @@ jobs:
     # up test names the control planes <project>-uptest-<test>, so every run in
     # this repo uses the same ones: run them one at a time.
     concurrency: &e2e-lock
-      group: e2e-control-plane
+      group: e2e-lock
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     steps: &e2e-steps
