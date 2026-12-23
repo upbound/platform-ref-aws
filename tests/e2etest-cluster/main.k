@@ -11,7 +11,7 @@ _items = [
         metadata.name: "e2etest-cluster"
         spec= {
             crossplane.autoUpgrade.channel: "None"
-            crossplane.version = "2.5.0-up.1"
+            crossplane.version = "2.5.0-up.2"
             defaultConditions: ["Ready"]
             manifests: [
                 # Cluster test instance (XR)
